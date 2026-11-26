@@ -31,7 +31,6 @@
   .tag{left:14px; top:12px}
   .hint{left:14px; bottom:11px; text-transform:none; letter-spacing:0; font-size:11.5px; color:#617599}
 
-  /* ---- side-on view ---- */
   .sideview{padding:12px 14px 13px; display:grid; gap:9px}
   .svhead{display:flex; align-items:center; justify-content:space-between; gap:10px}
   .svtitle{font-size:10.5px; letter-spacing:.09em; text-transform:uppercase; color:#7d91b1}
@@ -43,7 +42,7 @@
            border:1px solid rgba(126,164,224,.10); background:#06090f}
   .sw-wrap canvas{position:absolute; inset:0; width:100%; height:100%; display:block}
   .svfoot{display:flex; align-items:center; gap:14px; flex-wrap:wrap}
-  .svfoot label{display:flex; align-items:center; gap:8px; width:250px;
+  .svfoot label{display:flex; align-items:center; gap:8px; width:230px;
                 font-size:11.5px; color:var(--muted)}
   .svnote{margin:0; font-size:11.5px; color:#7d91b1; font-variant-numeric:tabular-nums}
 
@@ -72,7 +71,7 @@
   .speed input{flex:1}
   .speed b{color:var(--ink); font-weight:600; font-variant-numeric:tabular-nums; min-width:34px; text-align:right}
   .strip{display:block; width:100%; height:58px}
-  footer{color:#617599; font-size:11.5px; line-height:1.6; max-width:80ch}
+  footer{color:#617599; font-size:11.5px; line-height:1.6; max-width:84ch}
   @media (max-width:880px){
     main{grid-template-columns:1fr}
     .stage{aspect-ratio:4/3}
@@ -101,7 +100,7 @@
           <span class="badge ok" id="badge">No eclipse</span>
         </div>
         <div class="sw-wrap">
-          <canvas id="side" aria-label="Edge-on view of the Moon's tilted orbit, Earth's shadow and the ecliptic plane"></canvas>
+          <canvas id="side" aria-label="Edge-on view of the Moon's tilted orbit and Earth's shadow"></canvas>
         </div>
         <div class="svfoot">
           <label>Node line
@@ -139,9 +138,11 @@
 
   <footer>
     Not to scale: the Moon is ~30 Earth-diameters away and ¼ Earth's width. Its orbit is inclined 5.14° to the
-    ecliptic — drawn here at 13° so the tilt is visible. The node line is fixed in space, so as Earth orbits the
-    Sun the Sun sweeps across it twice a year: two eclipse seasons, not twelve. Set the node line to 0° or 180°
-    and a real eclipse appears in the Earth view.
+    ecliptic — drawn at 13° so the tilt is visible. The copper arcs on the side-on orbit are the eclipse
+    windows: the short stretches where the Moon is actually close enough to the Sun–Earth line to enter a
+    shadow. Rotating the node line moves those windows away from new and full moon, and the eclipses stop —
+    which is why we get two eclipse seasons a year, not twelve. The Earth view is drawn from Earth's centre,
+    so it shows contact exactly when the discs touch.
   </footer>
 </div>
 
@@ -151,18 +152,23 @@
 
 /* ---------------- constants ---------------- */
 const TAU = Math.PI * 2, D2R = Math.PI / 180, R2D = 180 / Math.PI;
-const SYNODIC = 29.530588853;                 // mean synodic month (days)
-const INCL_REAL = 5.145 * D2R;                // true lunar orbit inclination
-const INCL_VIS  = 13 * D2R;                   // exaggerated on screen
-const MOON_DIST = 384400;                     // km
+const SYNODIC  = 29.530588853;               // mean synodic month (days)
+const INCL_REAL = 5.145 * D2R;               // true lunar orbit inclination
+const INCL_VIS  = 13 * D2R;                  // exaggerated on screen
+const YS = Math.sin(INCL_VIS) / Math.sin(INCL_REAL);   // vertical exaggeration factor
 
-// angular sizes used for the eclipse test (degrees)
-const UMBRA_D = 0.70;                         // Earth's umbra radius at the Moon
-const PENUM_D = 1.20;                         // Earth's penumbra radius at the Moon
-const MOON_D  = 0.26;                         // Moon's own angular radius
-const SOLAR_D = 1.45;                         // shadow axis may miss Earth by this much
-const RUMBRA  = UMBRA_D / MOON_D;             // 2.69 moon-radii
-const RPENUM  = PENUM_D / MOON_D;             // 4.62 moon-radii
+/* --- apparent sizes and shadow radii, all in DEGREES ---
+   These are the only numbers the eclipse test uses, so the picture and the
+   verdict can never disagree. */
+const SUN_A   = 0.265;   // Sun's apparent radius
+const MOON_A  = 0.260;   // Moon's apparent radius
+const UMBRA_D = 0.700;   // Earth's umbra radius at the Moon's distance
+const PENUM_D = 1.200;   // Earth's penumbra radius at the Moon's distance
+
+const LUNAR_TOTAL   = UMBRA_D - MOON_A;   // 0.44° — Moon wholly inside the umbra
+const LUNAR_PARTIAL = UMBRA_D + MOON_A;   // 0.96° — some of the Moon in the umbra
+const LUNAR_PENUM   = PENUM_D + MOON_A;   // 1.46° — Moon touches the penumbra
+const SOLAR_HIT     = MOON_A + SUN_A;     // 0.53° — the discs touch
 
 const PHASES = ["New Moon","Waxing Crescent","First Quarter","Waxing Gibbous",
                 "Full Moon","Waning Gibbous","Last Quarter","Waning Crescent"];
@@ -232,7 +238,6 @@ const P = setup($("phase"));
 const S = setup($("strip"));
 
 /* ---------------- drawing helpers ---------------- */
-// Path of the sunlit part of the lunar disk. e = elongation (0 new, PI full).
 function traceLit(ctx, cx, cy, R, e) {
   const flip = Math.sin(e) < 0;
   if (flip) { ctx.save(); ctx.translate(cx * 2, 0); ctx.scale(-1, 1); }
@@ -274,7 +279,6 @@ function moonFace(ctx, cx, cy, R, e, detailed, dark) {
   ctx.stroke();
 }
 
-// Hard-terminator sphere lit from `ang`.
 function sphere(ctx, x, y, R, ang, dark, litNear, litFar) {
   ctx.save(); ctx.translate(x, y);
   ctx.beginPath(); ctx.arc(0, 0, R, 0, TAU); ctx.fillStyle = dark; ctx.fill();
@@ -310,32 +314,61 @@ function sunDisk(ctx, x, y, R) {
   ctx.fillStyle = g; ctx.beginPath(); ctx.arc(x, y, R, 0, TAU); ctx.fill();
 }
 
-/* ---------------- eclipse geometry (single source of truth) ---------------- */
-// Two coordinates decide everything: how far the Moon sits from the syzygy
-// point along the ecliptic, and how far above/below the ecliptic it rides.
-//   beta  = asin(sin i · sin u)            (degrees, signed)
-//   along = angular distance from new/full (degrees)
-// An eclipse happens when hypot(along, beta) is small enough for the shadow.
-function eclipse(e) {
-  const u    = e - state.node + Math.PI;                                  // argument of latitude
-  const beta = Math.asin(Math.sin(INCL_REAL) * Math.sin(u)) * R2D;        // signed latitude
-  const dE   = ((e + Math.PI) % TAU + TAU) % TAU - Math.PI;               // -180..180, 0 = new
-  const dxNew  = dE;
-  const dxFull = dE > 0 ? dE - Math.PI : dE + Math.PI;                    // 0 = full
+/* ================= eclipse geometry =================
+   Everything below is in DEGREES so the numbers are directly comparable.
 
-  const sepNew  = Math.hypot(dxNew, beta);
-  const sepFull = Math.hypot(dxFull, beta);
+     u     argument of latitude — how far the Moon is round its tilted orbit
+     beta  its ecliptic latitude,  asin(sin i · sin u)
+     dNew  signed elongation from new moon, in (-180, 180]
+     dFull distance from full moon, always >= 0
+
+   The Moon's offset from the point exactly opposite the Sun is (dFull, beta);
+   from the Sun itself it is (dNew, beta). Those two hypotenuses are compared
+   with the shadow radii — nothing else is needed. */
+function eclipseAt(e) {
+  const u     = e - state.node + Math.PI;
+  const beta  = Math.asin(Math.sin(INCL_REAL) * Math.sin(u)) * R2D;
+  const deg   = e * R2D;
+  const dNew  = ((deg + 180) % 360 + 360) % 360 - 180;
+  const dFull = 180 - Math.abs(dNew);
+  const dLam  = dNew > 0 ? dNew - 180 : dNew + 180;   // signed offset from anti-solar point
+
+  const sepNew  = Math.hypot(dNew, beta);
+  const sepFull = Math.hypot(dFull, beta);
 
   return {
-    u, beta, dxNew, dxFull, sepNew, sepFull,
-    lunar:  sepFull < UMBRA_D + MOON_D,        // some part of the Moon in the umbra
-    total:  sepFull < UMBRA_D - MOON_D,        // wholly inside it
-    solar:  sepNew  < SOLAR_D,                 // shadow axis can reach Earth
-    solarA: clamp((SOLAR_D - sepNew) / 0.30, 0, 1)   // fade-in for the Sun's disk
+    u, beta, dNew, dFull, dLam, sepNew, sepFull,
+    lunar:  sepFull < LUNAR_PARTIAL,
+    total:  sepFull < LUNAR_TOTAL,
+    penumb: sepFull < LUNAR_PENUM,
+    solar:  sepNew  < SOLAR_HIT,
+    solarA: clamp((SOLAR_HIT - sepNew) / 0.06, 0, 1)
   };
 }
 
-/* ---------------- orbit (top-down) view ---------------- */
+/* eclipse windows for the current node setting + closest approaches */
+let winCache = null;
+function windows() {
+  if (winCache && winCache.node === state.node) return winCache;
+  const N = 480, segs = [];
+  let minFull = Infinity, minNew = Infinity, open = null;
+
+  for (let i = 0; i <= N; i++) {
+    const e = (i / N) * TAU;
+    const ec = eclipseAt(e);
+    if (ec.sepFull < minFull) minFull = ec.sepFull;
+    if (ec.sepNew  < minNew)  minNew  = ec.sepNew;
+    const inWin = ec.lunar || ec.solar;
+    if (inWin && open === null) open = e;
+    else if (!inWin && open !== null) { segs.push([open, e]); open = null; }
+  }
+  if (open !== null) segs.push([open, TAU]);
+
+  winCache = { node: state.node, segs, minFull, minNew };
+  return winCache;
+}
+
+/* ---------------- top-down view ---------------- */
 function drawOrbit(e) {
   const { ctx, w, h, stars } = O;
   if (w < 20) return;
@@ -427,9 +460,7 @@ function drawOrbit(e) {
     Math.min(Math.max(my + Math.sin(alpha) * (moonR + 18), 16), h - 14));
 }
 
-/* ---------------- edge-on view ---------------- */
-// Orthographic projection onto the page, looking along the ecliptic:
-//     x = r(cos u cos Ω − sin u cos i sin Ω),  y = r sin u sin i
+/* ---------------- side-on view ---------------- */
 function orbitAt(cx, cy, r, u, sO, cO) {
   return {
     x: cx + r * (Math.cos(u) * cO - Math.sin(u) * Math.cos(INCL_VIS) * sO),
@@ -437,7 +468,7 @@ function orbitAt(cx, cy, r, u, sO, cO) {
   };
 }
 
-function drawSide(e, ecl) {
+function drawSide(e, ecl, W) {
   const { ctx, w, h, stars } = V;
   if (w < 30) return;
   ctx.clearRect(0, 0, w, h);
@@ -474,37 +505,56 @@ function drawSide(e, ecl) {
     }
   }
 
-  // Earth's umbra
-  const apexX = Math.min(cx + r * 2.6, w - 6);
-  const cone = ctx.createLinearGradient(cx, 0, apexX, 0);
-  cone.addColorStop(0, "rgba(96,128,180,.28)");
-  cone.addColorStop(1, "rgba(96,128,180,.02)");
+  // Earth's umbra, drawn with the true tolerance radius at the Moon's distance
+  const hU = r * YS * Math.sin(LUNAR_PARTIAL * D2R);
+  const sharpX = cx + r;
   ctx.beginPath();
-  ctx.moveTo(cx, cy - er); ctx.lineTo(apexX, cy); ctx.lineTo(cx, cy + er);
-  ctx.closePath();
+  ctx.moveTo(cx, cy - er); ctx.lineTo(sharpX, cy - hU); ctx.lineTo(sharpX, cy + hU);
+  ctx.lineTo(cx, cy + er); ctx.closePath();
+  const cone = ctx.createLinearGradient(cx, 0, sharpX, 0);
+  cone.addColorStop(0, "rgba(96,128,180,.30)");
+  cone.addColorStop(1, "rgba(96,128,180,.10)");
   ctx.fillStyle = cone; ctx.fill();
-  ctx.setLineDash([3, 5]); ctx.strokeStyle = "rgba(140,175,230,.18)"; ctx.stroke();
+  ctx.setLineDash([3, 5]); ctx.strokeStyle = "rgba(140,175,230,.20)"; ctx.stroke();
   ctx.setLineDash([]);
 
   const u = ecl.u;
   const m = orbitAt(cx, cy, r, u, sO, cO);
+
+  // the Moon's own shadow, aimed away from the Sun
   const lg = ctx.createLinearGradient(m.x, m.y, m.x + r * 1.15, m.y);
-  lg.addColorStop(0, "rgba(120,155,210,.30)");
+  lg.addColorStop(0, "rgba(120,155,210,.26)");
   lg.addColorStop(1, "rgba(120,155,210,.02)");
   ctx.beginPath();
-  ctx.moveTo(m.x, m.y - mr * .85);
+  ctx.moveTo(m.x, m.y - mr * .8);
   ctx.lineTo(m.x + r * 1.15, m.y);
-  ctx.lineTo(m.x, m.y + mr * .85);
+  ctx.lineTo(m.x, m.y + mr * .8);
   ctx.closePath(); ctx.fillStyle = lg; ctx.fill();
 
+  // orbit
   ctx.beginPath();
   for (let k = 0; k <= 180; k++) {
     const p = orbitAt(cx, cy, r, (k / 180) * TAU, sO, cO);
     k ? ctx.lineTo(p.x, p.y) : ctx.moveTo(p.x, p.y);
   }
   ctx.closePath();
-  ctx.strokeStyle = "rgba(158,196,246,.55)"; ctx.lineWidth = 1.4; ctx.stroke();
+  ctx.strokeStyle = "rgba(158,196,246,.5)"; ctx.lineWidth = 1.3; ctx.stroke();
 
+  // eclipse windows — exact, sampled from the same test
+  ctx.lineCap = "round";
+  for (const [a, b] of W.segs) {
+    const steps = Math.max(8, Math.ceil((b - a) / 0.02));
+    ctx.beginPath();
+    for (let k = 0; k <= steps; k++) {
+      const e2 = a + (b - a) * k / steps;
+      const p = orbitAt(cx, cy, r, e2 - state.node + Math.PI, sO, cO);
+      k ? ctx.lineTo(p.x, p.y) : ctx.moveTo(p.x, p.y);
+    }
+    ctx.strokeStyle = "rgba(255,168,88,.95)"; ctx.lineWidth = 3.2; ctx.stroke();
+  }
+  ctx.lineCap = "butt";
+
+  // node line
   const nA = orbitAt(cx, cy, r, 0, sO, cO), nB = orbitAt(cx, cy, r, Math.PI, sO, cO);
   ctx.beginPath(); ctx.moveTo(nA.x, nA.y); ctx.lineTo(nB.x, nB.y);
   ctx.setLineDash([2, 4]); ctx.strokeStyle = "rgba(255,212,121,.38)";
@@ -526,15 +576,13 @@ function drawSide(e, ecl) {
   ctx.fillStyle = eGlow; ctx.beginPath(); ctx.arc(cx, cy, er * 2, 0, TAU); ctx.fill();
   sphere(ctx, cx, cy, er, Math.PI, "#0b1522", "#1b4d7d", "#5ba3e0");
 
-  // the Moon turns coppery when it is inside the shadow cone
-  if (ecl.lunar) {
-    const g2 = ctx.createRadialGradient(m.x - mr * .3, m.y - mr * .3, mr * .1, m.x, m.y, mr);
-    g2.addColorStop(0, "#c9764a"); g2.addColorStop(.6, "#a8471f"); g2.addColorStop(1, "#6d2a14");
-    sphere(ctx, m.x, m.y, mr, Math.PI, "#120a08", "#7a3418", "#d98a56");
-    ctx.beginPath(); ctx.arc(m.x, m.y, mr, 0, TAU); ctx.fillStyle = g2; ctx.fill();
-  } else {
-    sphere(ctx, m.x, m.y, mr, Math.PI, "#0d1119", "#8e9aab", "#eef3f9");
-  }
+  if (ecl.penumb) sphere(ctx, m.x, m.y, mr, Math.PI, "#140b08", "#7a3418", "#d98a56");
+  else            sphere(ctx, m.x, m.y, mr, Math.PI, "#0d1119", "#8e9aab", "#eef3f9");
+
+  // the Moon's centre is what the eclipse test compares — show it
+  ctx.beginPath(); ctx.arc(m.x, m.y, 1.4, 0, TAU);
+  ctx.fillStyle = ecl.penumb ? "rgba(255,200,150,.95)" : "rgba(235,244,255,.85)";
+  ctx.fill();
 
   ctx.font = `600 ${fs}px ui-sans-serif, system-ui, sans-serif`;
   ctx.textBaseline = "middle";
@@ -544,28 +592,25 @@ function drawSide(e, ecl) {
   ctx.fillText("ecliptic plane", w - 10, cy - 9);
   ctx.textAlign = "center"; ctx.fillStyle = "rgba(140,190,255,.85)";
   ctx.fillText("Earth", cx, cy + er + fs * 1.4);
-  ctx.fillStyle = ecl.lunar ? "rgba(255,190,150,.95)" : "rgba(206,220,240,.9)";
+  ctx.fillStyle = ecl.penumb ? "rgba(255,190,150,.95)" : "rgba(206,220,240,.9)";
   ctx.fillText("Moon",
     Math.min(Math.max(m.x, 26), w - 26),
     Math.min(Math.max(m.y + (m.y < cy ? -1 : 1) * (mr + 12), 10), h - 8));
 
   /* ---- verdict ---- */
   let text = "No eclipse", cls = "ok";
-  if (ecl.lunar) {
-    text = ecl.total ? "Total lunar eclipse" : "Partial lunar eclipse"; cls = "warn";
-  } else if (ecl.solar) {
-    text = "Solar eclipse"; cls = "warn";
-  }
+  if (ecl.lunar)       { text = ecl.total ? "Total lunar eclipse" : "Partial lunar eclipse"; cls = "warn"; }
+  else if (ecl.penumb) { text = "Penumbral lunar eclipse"; cls = "warn"; }
+  else if (ecl.solar)  { text = "Solar eclipse"; cls = "warn"; }
+
   if (badge.textContent !== text) {
     badge.textContent = text;
     badge.className = "badge " + cls;
   }
 
-  const altKm = Math.abs(ecl.beta) * MOON_DIST * D2R;
-  const km = Math.round(altKm / 100) * 100;
   svnote.textContent =
-    `Moon rides ${km.toLocaleString("en-GB")} km ${ecl.beta >= 0 ? "above" : "below"} the ecliptic` +
-    (cls === "ok" ? " — the shadow misses." : ".");
+    `closest miss · full ${W.minFull.toFixed(2)}° (limit ${LUNAR_PARTIAL.toFixed(2)}°)` +
+    ` · new ${W.minNew.toFixed(2)}° (limit ${SOLAR_HIT.toFixed(2)}°)`;
 }
 
 /* ---------------- what you see from Earth ---------------- */
@@ -579,29 +624,23 @@ function drawPhaseView(e, ecl) {
   ctx.fillStyle = bg; ctx.fillRect(0, 0, w, h);
   if (stars) ctx.drawImage(stars, 0, 0, w, h);
 
-  const cx = w / 2, cy = h * .47, R = Math.min(w, h) * .30;
+  const cx = w / 2, cy = h * .47;
+  const R = Math.min(w, h) * .30;
 
   /* ---- solar eclipse: the Sun becomes the backdrop ---- */
-  if (ecl.solarA > 0.002) {
-    const Rs = R * 0.72;
-    // unit direction from Sun to Moon, compressed so the disks graze at the limit
-    const inv = 1 / Math.max(ecl.sepNew, 1e-6);
-    const ux = ecl.dxNew * inv, uy = ecl.beta * inv;
-    const kk = Math.min(1, ecl.sepNew / SOLAR_D);
-    const sx = cx - ux * kk * 2 * Rs;      // Sun slides the other way
-    const sy = cy + uy * kk * 2 * Rs;      // north latitude → Sun sits lower
+  if (ecl.solarA > 0.004) {
+    const Rs = R * (1 - 0.45 * ecl.solarA);           // pull back to fit the pair
+    const s  = Math.max(ecl.sepNew, 1e-6);
+    const vis = 1.8 * Rs * Math.pow(Math.min(1, s / SOLAR_HIT), 0.8);
+    const ux = ecl.dNew / s, uy = ecl.beta / s;
+    const sx = cx - ux * vis, sy = cy + uy * vis;     // Sun sits opposite the Moon's offset
 
     ctx.save();
     ctx.globalAlpha = ecl.solarA;
     sunDisk(ctx, sx, sy, Rs);
-    ctx.restore();
-
-    // the Moon is a silhouette on the observer's line of sight
-    ctx.save();
-    ctx.globalAlpha = ecl.solarA;
-    ctx.beginPath(); ctx.arc(cx, cy, Rs * 1.015, 0, TAU);
+    ctx.beginPath(); ctx.arc(cx, cy, Rs * 1.03, 0, TAU);   // Moon as a silhouette
     ctx.fillStyle = "#04060a"; ctx.fill();
-    ctx.strokeStyle = "rgba(255,226,170,.18)"; ctx.lineWidth = 1.2; ctx.stroke();
+    ctx.strokeStyle = "rgba(255,226,170,.16)"; ctx.lineWidth = 1.2; ctx.stroke();
     ctx.restore();
     return;
   }
@@ -614,30 +653,33 @@ function drawPhaseView(e, ecl) {
 
   moonFace(ctx, cx, cy, R, e, true, "#0b0f16");
 
-  /* ---- lunar eclipse: Earth's shadow sweeps across the disk ---- */
-  if (ecl.lunar) {
-    // offset of the shadow axis from the Moon, in moon-radii
-    const ax = cx + (ecl.dxFull / MOON_D) * R;
-    const ay = cy - (ecl.beta / MOON_D) * R;
+  /* ---- lunar eclipse: Earth's shadow laid on the disc ---- */
+  if (ecl.penumb) {
+    // where the shadow axis falls, in Moon-radii, relative to the Moon
+    const ax = cx - (ecl.dLam / MOON_A) * R;
+    const ay = cy + (ecl.beta / MOON_A) * R;
+    const k  = R / MOON_A;                     // px per degree
 
     ctx.save();
     ctx.beginPath(); ctx.arc(cx, cy, R, 0, TAU); ctx.clip();
 
-    const pr = RPENUM * R;
-    const pg = ctx.createRadialGradient(ax, ay, pr * .42, ax, ay, pr);
-    pg.addColorStop(0, "rgba(8,7,12,.58)");
+    const pr = PENUM_D * k;                    // 4.62 moon-radii
+    const pg = ctx.createRadialGradient(ax, ay, pr * .38, ax, ay, pr);
+    pg.addColorStop(0, "rgba(8,7,12,.60)");
     pg.addColorStop(1, "rgba(8,7,12,0)");
     ctx.fillStyle = pg;
     ctx.fillRect(cx - R, cy - R, R * 2, R * 2);
 
-    const ur = RUMBRA * R;
-    const ug = ctx.createRadialGradient(ax, ay, ur * .18, ax, ay, ur);
-    ug.addColorStop(0,   "rgba(126,45,22,.97)");
-    ug.addColorStop(.62, "rgba(158,60,29,.97)");
-    ug.addColorStop(.93, "rgba(122,44,23,.90)");
-    ug.addColorStop(1,   "rgba(92,33,18,0)");
-    ctx.fillStyle = ug;
-    ctx.beginPath(); ctx.arc(ax, ay, ur, 0, TAU); ctx.fill();
+    if (ecl.lunar) {
+      const ur = UMBRA_D * k;                  // 2.69 moon-radii
+      const ug = ctx.createRadialGradient(ax, ay, ur * .18, ax, ay, ur);
+      ug.addColorStop(0,   "rgba(128,46,22,.97)");
+      ug.addColorStop(.62, "rgba(160,62,30,.97)");
+      ug.addColorStop(.93, "rgba(124,45,23,.90)");
+      ug.addColorStop(1,   "rgba(94,34,18,0)");
+      ctx.fillStyle = ug;
+      ctx.beginPath(); ctx.arc(ax, ay, ur, 0, TAU); ctx.fill();
+    }
     ctx.restore();
   }
 }
@@ -674,10 +716,13 @@ function paintText(e, ecl) {
   if (document.activeElement !== scrub) scrub.value = state.day.toFixed(2);
 
   let msg = "";
-  if (ecl.solar) msg = "Solar eclipse — the Moon's disk crosses the Sun.";
+  if (ecl.solar) msg = "Solar eclipse — the Moon's disc crosses the Sun.";
   else if (ecl.lunar) msg = ecl.total
-    ? "Total lunar eclipse — the Moon sits inside Earth's umbra and only deep red light reaches it."
+    ? "Total lunar eclipse — the Moon sits inside Earth's umbra and only refracted red light reaches it."
     : "Partial lunar eclipse — Earth's umbra is biting into the Moon's limb.";
+  else if (ecl.penumb) msg =
+    "Penumbral lunar eclipse — the Moon only grazes Earth's outer shadow, so it merely dims.";
+
   if (ecap.hidden !== !msg) ecap.hidden = !msg;
   if (msg && ecap.textContent !== msg) ecap.textContent = msg;
 }
@@ -685,9 +730,10 @@ function paintText(e, ecl) {
 /* ---------------- frame loop ---------------- */
 function render() {
   const e = (state.day / SYNODIC) * TAU;
-  const ecl = eclipse(e);
+  const ecl = eclipseAt(e);
+  const W = windows();
   drawOrbit(e);
-  drawSide(e, ecl);
+  drawSide(e, ecl, W);
   drawPhaseView(e, ecl);
   drawStrip(e);
   paintText(e, ecl);
