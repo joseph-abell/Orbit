@@ -52,6 +52,10 @@
   .phaseBox{position:relative; aspect-ratio:1; border-radius:14px; overflow:hidden;
             background:#06090f; border:1px solid rgba(126,164,224,.10)}
   .phaseBox canvas{position:absolute; inset:0; width:100%; height:100%}
+  .ecap{margin:0; font-size:11.5px; line-height:1.45; color:#ffcf7a;
+        background:rgba(255,190,80,.08); border:1px solid rgba(255,212,121,.22);
+        border-radius:9px; padding:6px 9px}
+  .ecap[hidden]{display:none}
   .pname{font-size:17px; font-weight:650; margin:2px 0 6px}
   .row{display:flex; justify-content:space-between; gap:8px; font-size:12.5px; color:var(--muted);
        padding:4px 0; border-top:1px solid rgba(126,164,224,.08)}
@@ -113,6 +117,7 @@
     <aside class="side card">
       <div class="vlabel">What you see from Earth</div>
       <div class="phaseBox"><canvas id="phase" aria-label="The Moon's phase as seen from Earth"></canvas></div>
+      <div class="ecap" id="ecap" hidden></div>
 
       <div>
         <div class="pname" id="pname">New Moon</div>
@@ -135,7 +140,8 @@
   <footer>
     Not to scale: the Moon is ~30 Earth-diameters away and ¼ Earth's width. Its orbit is inclined 5.14° to the
     ecliptic — drawn here at 13° so the tilt is visible. The node line is fixed in space, so as Earth orbits the
-    Sun the Sun sweeps across it twice a year: two eclipse seasons, not twelve.
+    Sun the Sun sweeps across it twice a year: two eclipse seasons, not twelve. Set the node line to 0° or 180°
+    and a real eclipse appears in the Earth view.
   </footer>
 </div>
 
@@ -149,22 +155,32 @@ const SYNODIC = 29.530588853;                 // mean synodic month (days)
 const INCL_REAL = 5.145 * D2R;                // true lunar orbit inclination
 const INCL_VIS  = 13 * D2R;                   // exaggerated on screen
 const MOON_DIST = 384400;                     // km
+
+// angular sizes used for the eclipse test (degrees)
+const UMBRA_D = 0.70;                         // Earth's umbra radius at the Moon
+const PENUM_D = 1.20;                         // Earth's penumbra radius at the Moon
+const MOON_D  = 0.26;                         // Moon's own angular radius
+const SOLAR_D = 1.45;                         // shadow axis may miss Earth by this much
+const RUMBRA  = UMBRA_D / MOON_D;             // 2.69 moon-radii
+const RPENUM  = PENUM_D / MOON_D;             // 4.62 moon-radii
+
 const PHASES = ["New Moon","Waxing Crescent","First Quarter","Waxing Gibbous",
                 "Full Moon","Waning Gibbous","Last Quarter","Waning Crescent"];
 
-// crater seeds in unit-disk coords: [x, y, radius]
 const CRATERS = [
   [-.34,-.28,.15],[.06,-.44,.10],[.36,.02,.18],[-.16,.26,.12],[.24,.42,.085],
   [-.46,.14,.095],[.02,-.06,.065],[-.06,-.56,.075],[.46,-.26,.07],[-.54,-.14,.055],
   [.30,-.12,.05],[-.22,.54,.055],[.14,.14,.05],[-.38,.42,.05]
 ];
 
+const clamp = (v, a, b) => v < a ? a : v > b ? b : v;
+
 /* ---------------- state ---------------- */
 const state = {
-  day: 0,                        // 0 .. SYNODIC
+  day: 0,
   playing: !matchMedia("(prefers-reduced-motion: reduce)").matches,
-  speed: 2.2,                    // days per second
-  node: 45 * D2R,                // azimuth of the node line (0 = pointing at the Sun)
+  speed: 2.2,
+  node: 45 * D2R,
   hover: -1
 };
 let dirty = true, layout = null, dragging = false;
@@ -173,6 +189,7 @@ const $ = id => document.getElementById(id);
 const scrub = $("scrub"), playBtn = $("play"), speedEl = $("speed");
 const pname = $("pname"), rillum = $("rillum"), rage = $("rage"), relong = $("relong");
 const badge = $("badge"), svnote = $("svnote"), nodeEl = $("node"), nodeVal = $("nodeval");
+const ecap = $("ecap");
 
 /* ---------------- canvas plumbing ---------------- */
 function setup(el) {
@@ -193,7 +210,6 @@ function measure(o) {
   buildStars(o, dpr);
 }
 
-// starfield is rasterised once per resize, then blitted every frame
 function buildStars(o, dpr) {
   const c = document.createElement("canvas");
   c.width = Math.round(o.w * dpr); c.height = Math.round(o.h * dpr);
@@ -210,23 +226,20 @@ function buildStars(o, dpr) {
   o.stars = c;
 }
 
-const O = setup($("orbit"));   // top-down map
-const V = setup($("side"));    // edge-on view
-const P = setup($("phase"));   // Earth view
-const S = setup($("strip"));   // phase strip
+const O = setup($("orbit"));
+const V = setup($("side"));
+const P = setup($("phase"));
+const S = setup($("strip"));
 
 /* ---------------- drawing helpers ---------------- */
-// Builds (on the context) the path of the sunlit part of the lunar disk.
-// e = elongation: 0 = new moon, PI = full moon. Crossing the path is left in
-// device space, so the temporary mirror transform is safely undone.
+// Path of the sunlit part of the lunar disk. e = elongation (0 new, PI full).
 function traceLit(ctx, cx, cy, R, e) {
-  const flip = Math.sin(e) < 0;                  // waning → mirror horizontally
+  const flip = Math.sin(e) < 0;
   if (flip) { ctx.save(); ctx.translate(cx * 2, 0); ctx.scale(-1, 1); }
-  const rx = Math.abs(Math.cos(e)) * R;          // terminator is an ellipse
+  const rx = Math.abs(Math.cos(e)) * R;
   ctx.beginPath();
-  ctx.arc(cx, cy, R, -Math.PI / 2, Math.PI / 2, false);         // lit limb
-  ctx.ellipse(cx, cy, rx, R, 0, Math.PI / 2, -Math.PI / 2,
-              Math.cos(e) > 0);                                 // terminator
+  ctx.arc(cx, cy, R, -Math.PI / 2, Math.PI / 2, false);
+  ctx.ellipse(cx, cy, rx, R, 0, Math.PI / 2, -Math.PI / 2, Math.cos(e) > 0);
   ctx.closePath();
   if (flip) ctx.restore();
 }
@@ -243,7 +256,7 @@ function moonFace(ctx, cx, cy, R, e, detailed, dark) {
   if (detailed && R > 26) {
     ctx.save();
     traceLit(ctx, cx, cy, R, e);
-    ctx.clip();                                  // craters only on the lit side
+    ctx.clip();
     for (const [ux, uy, ur] of CRATERS) {
       const x = cx + ux * R, y = cy + uy * R, r = ur * R;
       const cg = ctx.createRadialGradient(x - r * .3, y - r * .3, r * .1, x, y, r);
@@ -261,7 +274,7 @@ function moonFace(ctx, cx, cy, R, e, detailed, dark) {
   ctx.stroke();
 }
 
-// A hard-terminator sphere lit from `ang` (radians, screen space).
+// Hard-terminator sphere lit from `ang`.
 function sphere(ctx, x, y, R, ang, dark, litNear, litFar) {
   ctx.save(); ctx.translate(x, y);
   ctx.beginPath(); ctx.arc(0, 0, R, 0, TAU); ctx.fillStyle = dark; ctx.fill();
@@ -271,7 +284,7 @@ function sphere(ctx, x, y, R, ang, dark, litNear, litFar) {
   const g = ctx.createLinearGradient(0, 0, R, 0);
   g.addColorStop(0, litNear); g.addColorStop(1, litFar);
   ctx.fillStyle = g;
-  ctx.fillRect(0, -R, R, R * 2);                 // the sun-facing hemisphere
+  ctx.fillRect(0, -R, R, R * 2);
   ctx.restore(); ctx.restore();
 }
 
@@ -283,6 +296,43 @@ function rr(ctx, x, y, w, h, r) {
   ctx.arcTo(x, y + h, x, y, r);
   ctx.arcTo(x, y, x + w, y, r);
   ctx.closePath();
+}
+
+function sunDisk(ctx, x, y, R) {
+  const cor = ctx.createRadialGradient(x, y, R, x, y, R * 2.9);
+  cor.addColorStop(0, "rgba(255,246,220,.72)");
+  cor.addColorStop(.16, "rgba(255,216,142,.30)");
+  cor.addColorStop(1, "rgba(255,180,90,0)");
+  ctx.fillStyle = cor; ctx.beginPath(); ctx.arc(x, y, R * 2.9, 0, TAU); ctx.fill();
+
+  const g = ctx.createRadialGradient(x - R * .18, y - R * .18, R * .05, x, y, R);
+  g.addColorStop(0, "#fffef8"); g.addColorStop(.55, "#ffeaa6"); g.addColorStop(1, "#ffbf3d");
+  ctx.fillStyle = g; ctx.beginPath(); ctx.arc(x, y, R, 0, TAU); ctx.fill();
+}
+
+/* ---------------- eclipse geometry (single source of truth) ---------------- */
+// Two coordinates decide everything: how far the Moon sits from the syzygy
+// point along the ecliptic, and how far above/below the ecliptic it rides.
+//   beta  = asin(sin i · sin u)            (degrees, signed)
+//   along = angular distance from new/full (degrees)
+// An eclipse happens when hypot(along, beta) is small enough for the shadow.
+function eclipse(e) {
+  const u    = e - state.node + Math.PI;                                  // argument of latitude
+  const beta = Math.asin(Math.sin(INCL_REAL) * Math.sin(u)) * R2D;        // signed latitude
+  const dE   = ((e + Math.PI) % TAU + TAU) % TAU - Math.PI;               // -180..180, 0 = new
+  const dxNew  = dE;
+  const dxFull = dE > 0 ? dE - Math.PI : dE + Math.PI;                    // 0 = full
+
+  const sepNew  = Math.hypot(dxNew, beta);
+  const sepFull = Math.hypot(dxFull, beta);
+
+  return {
+    u, beta, dxNew, dxFull, sepNew, sepFull,
+    lunar:  sepFull < UMBRA_D + MOON_D,        // some part of the Moon in the umbra
+    total:  sepFull < UMBRA_D - MOON_D,        // wholly inside it
+    solar:  sepNew  < SOLAR_D,                 // shadow axis can reach Earth
+    solarA: clamp((SOLAR_D - sepNew) / 0.30, 0, 1)   // fade-in for the Sun's disk
+  };
 }
 
 /* ---------------- orbit (top-down) view ---------------- */
@@ -302,24 +352,21 @@ function drawOrbit(e) {
   const sunX = sunR + w * .055, earthX = w * .65;
   const r = Math.max(40, Math.min(w * .235, h * .34, earthX - sunX - sunR - 44));
 
-  const alpha = Math.PI + e;                       // moon's screen angle
+  const alpha = Math.PI + e;
   const mx = earthX + Math.cos(alpha) * r;
   const my = cy + Math.sin(alpha) * r;
   layout = { earthX, cy, r, mx, my, moonR, sunX, sunY: cy, sunR };
 
-  // parallel sunlight
   ctx.strokeStyle = "rgba(255,196,110,.065)"; ctx.lineWidth = 1;
   for (let i = 0; i < 9; i++) {
     const y = h * (i + .5) / 9;
     ctx.beginPath(); ctx.moveTo(sunX + sunR * .9, y); ctx.lineTo(w, y); ctx.stroke();
   }
 
-  // orbit
   ctx.beginPath(); ctx.arc(earthX, cy, r, 0, TAU);
   ctx.setLineDash([4, 7]); ctx.strokeStyle = "rgba(150,180,230,.22)"; ctx.stroke();
   ctx.setLineDash([]);
 
-  // elongation arc
   if (e > .02 && e < TAU - .02) {
     ctx.beginPath(); ctx.arc(earthX, cy, r * .42, Math.PI, Math.PI + e, false);
     ctx.strokeStyle = "rgba(255,212,121,.35)"; ctx.lineWidth = 1.5; ctx.stroke();
@@ -333,12 +380,10 @@ function drawOrbit(e) {
                  cy + Math.sin(mid) * r * .58);
   }
 
-  // earth → sun guide line
   ctx.beginPath(); ctx.moveTo(earthX, cy); ctx.lineTo(sunX, cy);
   ctx.setLineDash([2, 6]); ctx.strokeStyle = "rgba(255,212,121,.13)"; ctx.stroke();
   ctx.setLineDash([]);
 
-  // the Sun
   const halo = ctx.createRadialGradient(sunX, cy, sunR * .5, sunX, cy, sunR * 5);
   halo.addColorStop(0, "rgba(255,205,120,.42)");
   halo.addColorStop(.25, "rgba(255,175,80,.15)");
@@ -349,14 +394,12 @@ function drawOrbit(e) {
   core.addColorStop(0, "#fffdf5"); core.addColorStop(.5, "#ffe08a"); core.addColorStop(1, "#ffb02e");
   ctx.fillStyle = core; ctx.beginPath(); ctx.arc(sunX, cy, sunR, 0, TAU); ctx.fill();
 
-  // earth
   const eHalo = ctx.createRadialGradient(earthX, cy, earthR * .8, earthX, cy, earthR * 1.5);
   eHalo.addColorStop(0, "rgba(110,170,255,.32)");
   eHalo.addColorStop(1, "rgba(110,170,255,0)");
   ctx.fillStyle = eHalo; ctx.beginPath(); ctx.arc(earthX, cy, earthR * 1.5, 0, TAU); ctx.fill();
 
   sphere(ctx, earthX, cy, earthR, Math.PI, "#0b1522", "#1b4d7d", "#5ba3e0");
-  // a bit of land on the day side
   ctx.save();
   ctx.translate(earthX, cy);
   ctx.beginPath(); ctx.arc(0, 0, earthR, 0, TAU); ctx.clip();
@@ -368,11 +411,9 @@ function drawOrbit(e) {
   });
   ctx.restore();
 
-  // moon (true lit hemisphere facing the sun)
   const toSun = Math.atan2(cy - my, sunX - mx);
   sphere(ctx, mx, my, moonR, toSun, "#0d1119", "#8e9aab", "#eef3f9");
 
-  // labels
   const fs = Math.max(10, Math.min(13, w * .015));
   ctx.font = `600 ${fs}px ui-sans-serif, system-ui, sans-serif`;
   ctx.textAlign = "center"; ctx.textBaseline = "middle";
@@ -386,21 +427,17 @@ function drawOrbit(e) {
     Math.min(Math.max(my + Math.sin(alpha) * (moonR + 18), 16), h - 14));
 }
 
-/* ---------------- edge-on view: tilt, nodes, shadow ---------------- */
-// Projects the Moon's inclined orbit onto the plane of the page, looking along
-// the ecliptic. With the node line at azimuth Ω from the Sun line, a point at
-// argument of latitude u lands at:
+/* ---------------- edge-on view ---------------- */
+// Orthographic projection onto the page, looking along the ecliptic:
 //     x = r(cos u cos Ω − sin u cos i sin Ω),  y = r sin u sin i
-// so the orbit morphs from a flat ellipse (Ω = 0, nodes at new/full) to a
-// tilted straight line (Ω = 90°, nodes at Earth) — exactly the textbook figure.
 function orbitAt(cx, cy, r, u, sO, cO) {
   return {
-    x: cx + r * (Math.cos(u) * cO - Math.sin(u) * cO * 0 - Math.sin(u) * Math.cos(INCL_VIS) * sO),
+    x: cx + r * (Math.cos(u) * cO - Math.sin(u) * Math.cos(INCL_VIS) * sO),
     y: cy + r * Math.sin(u) * Math.sin(INCL_VIS)
   };
 }
 
-function drawSide(e) {
+function drawSide(e, ecl) {
   const { ctx, w, h, stars } = V;
   if (w < 30) return;
   ctx.clearRect(0, 0, w, h);
@@ -417,7 +454,6 @@ function drawSide(e) {
   const sO = Math.sin(state.node), cO = Math.cos(state.node);
   const fs = Math.max(9.5, Math.min(12, w * .013));
 
-  // ecliptic plane
   const band = ctx.createLinearGradient(0, cy - 12, 0, cy + 12);
   band.addColorStop(0, "rgba(120,160,220,0)");
   band.addColorStop(.5, "rgba(120,160,220,.09)");
@@ -427,7 +463,6 @@ function drawSide(e) {
   ctx.setLineDash([5, 7]); ctx.strokeStyle = "rgba(150,185,235,.30)";
   ctx.lineWidth = 1; ctx.stroke(); ctx.setLineDash([]);
 
-  // sunlight coming from the left
   const ax2 = cx - r - 22;
   if (ax2 > 30) {
     ctx.strokeStyle = "rgba(255,196,110,.15)"; ctx.lineWidth = 1;
@@ -439,7 +474,7 @@ function drawSide(e) {
     }
   }
 
-  // Earth's umbra: a cone lying in the ecliptic plane, pointing away from the Sun
+  // Earth's umbra
   const apexX = Math.min(cx + r * 2.6, w - 6);
   const cone = ctx.createLinearGradient(cx, 0, apexX, 0);
   cone.addColorStop(0, "rgba(96,128,180,.28)");
@@ -451,8 +486,7 @@ function drawSide(e) {
   ctx.setLineDash([3, 5]); ctx.strokeStyle = "rgba(140,175,230,.18)"; ctx.stroke();
   ctx.setLineDash([]);
 
-  // the Moon's own shadow cone (points away from the Sun)
-  const u = e - state.node + Math.PI;
+  const u = ecl.u;
   const m = orbitAt(cx, cy, r, u, sO, cO);
   const lg = ctx.createLinearGradient(m.x, m.y, m.x + r * 1.15, m.y);
   lg.addColorStop(0, "rgba(120,155,210,.30)");
@@ -463,7 +497,6 @@ function drawSide(e) {
   ctx.lineTo(m.x, m.y + mr * .85);
   ctx.closePath(); ctx.fillStyle = lg; ctx.fill();
 
-  // the orbit itself
   ctx.beginPath();
   for (let k = 0; k <= 180; k++) {
     const p = orbitAt(cx, cy, r, (k / 180) * TAU, sO, cO);
@@ -472,7 +505,6 @@ function drawSide(e) {
   ctx.closePath();
   ctx.strokeStyle = "rgba(158,196,246,.55)"; ctx.lineWidth = 1.4; ctx.stroke();
 
-  // node line: where the orbit crosses the ecliptic
   const nA = orbitAt(cx, cy, r, 0, sO, cO), nB = orbitAt(cx, cy, r, Math.PI, sO, cO);
   ctx.beginPath(); ctx.moveTo(nA.x, nA.y); ctx.lineTo(nB.x, nB.y);
   ctx.setLineDash([2, 4]); ctx.strokeStyle = "rgba(255,212,121,.38)";
@@ -482,24 +514,28 @@ function drawSide(e) {
     ctx.fillStyle = "rgba(255,212,121,.95)"; ctx.fill();
   }
 
-  // height above / below the plane
   if (Math.abs(m.y - cy) > 3) {
     ctx.beginPath(); ctx.moveTo(m.x, m.y); ctx.lineTo(m.x, cy);
     ctx.setLineDash([2, 4]); ctx.strokeStyle = "rgba(158,196,246,.28)";
     ctx.lineWidth = 1; ctx.stroke(); ctx.setLineDash([]);
   }
 
-  // Earth
   const eGlow = ctx.createRadialGradient(cx, cy, er * .8, cx, cy, er * 2);
   eGlow.addColorStop(0, "rgba(110,170,255,.30)");
   eGlow.addColorStop(1, "rgba(110,170,255,0)");
   ctx.fillStyle = eGlow; ctx.beginPath(); ctx.arc(cx, cy, er * 2, 0, TAU); ctx.fill();
   sphere(ctx, cx, cy, er, Math.PI, "#0b1522", "#1b4d7d", "#5ba3e0");
 
-  // Moon
-  sphere(ctx, m.x, m.y, mr, Math.PI, "#0d1119", "#8e9aab", "#eef3f9");
+  // the Moon turns coppery when it is inside the shadow cone
+  if (ecl.lunar) {
+    const g2 = ctx.createRadialGradient(m.x - mr * .3, m.y - mr * .3, mr * .1, m.x, m.y, mr);
+    g2.addColorStop(0, "#c9764a"); g2.addColorStop(.6, "#a8471f"); g2.addColorStop(1, "#6d2a14");
+    sphere(ctx, m.x, m.y, mr, Math.PI, "#120a08", "#7a3418", "#d98a56");
+    ctx.beginPath(); ctx.arc(m.x, m.y, mr, 0, TAU); ctx.fillStyle = g2; ctx.fill();
+  } else {
+    sphere(ctx, m.x, m.y, mr, Math.PI, "#0d1119", "#8e9aab", "#eef3f9");
+  }
 
-  // labels
   ctx.font = `600 ${fs}px ui-sans-serif, system-ui, sans-serif`;
   ctx.textBaseline = "middle";
   ctx.textAlign = "left"; ctx.fillStyle = "rgba(255,196,110,.55)";
@@ -508,34 +544,32 @@ function drawSide(e) {
   ctx.fillText("ecliptic plane", w - 10, cy - 9);
   ctx.textAlign = "center"; ctx.fillStyle = "rgba(140,190,255,.85)";
   ctx.fillText("Earth", cx, cy + er + fs * 1.4);
-  ctx.fillStyle = "rgba(206,220,240,.9)";
+  ctx.fillStyle = ecl.lunar ? "rgba(255,190,150,.95)" : "rgba(206,220,240,.9)";
   ctx.fillText("Moon",
     Math.min(Math.max(m.x, 26), w - 26),
     Math.min(Math.max(m.y + (m.y < cy ? -1 : 1) * (mr + 12), 10), h - 8));
 
   /* ---- verdict ---- */
-  // exact latitude: sin β = sin i · sin u
-  const altKm = -MOON_DIST * Math.sin(INCL_REAL) * Math.sin(u);   // + = north
-  const nearNew  = Math.min(e, TAU - e) < 0.10;
-  const nearFull = Math.abs(e - Math.PI) < 0.10;
-  const aligned  = Math.abs(m.y - cy) < er * 1.05;
-
   let text = "No eclipse", cls = "ok";
-  if (nearNew && aligned)       { text = "Solar eclipse possible"; cls = "warn"; }
-  else if (nearFull && aligned) { text = "Lunar eclipse possible"; cls = "warn"; }
-
+  if (ecl.lunar) {
+    text = ecl.total ? "Total lunar eclipse" : "Partial lunar eclipse"; cls = "warn";
+  } else if (ecl.solar) {
+    text = "Solar eclipse"; cls = "warn";
+  }
   if (badge.textContent !== text) {
     badge.textContent = text;
     badge.className = "badge " + cls;
   }
-  const km = Math.abs(Math.round(altKm / 100) * 100);
+
+  const altKm = Math.abs(ecl.beta) * MOON_DIST * D2R;
+  const km = Math.round(altKm / 100) * 100;
   svnote.textContent =
-    `Moon rides ${km.toLocaleString("en-GB")} km ${altKm >= 0 ? "above" : "below"} the ecliptic` +
+    `Moon rides ${km.toLocaleString("en-GB")} km ${ecl.beta >= 0 ? "above" : "below"} the ecliptic` +
     (cls === "ok" ? " — the shadow misses." : ".");
 }
 
 /* ---------------- what you see from Earth ---------------- */
-function drawPhaseView(e) {
+function drawPhaseView(e, ecl) {
   const { ctx, w, h, stars } = P;
   if (w < 20) return;
   ctx.clearRect(0, 0, w, h);
@@ -547,12 +581,65 @@ function drawPhaseView(e) {
 
   const cx = w / 2, cy = h * .47, R = Math.min(w, h) * .30;
 
+  /* ---- solar eclipse: the Sun becomes the backdrop ---- */
+  if (ecl.solarA > 0.002) {
+    const Rs = R * 0.72;
+    // unit direction from Sun to Moon, compressed so the disks graze at the limit
+    const inv = 1 / Math.max(ecl.sepNew, 1e-6);
+    const ux = ecl.dxNew * inv, uy = ecl.beta * inv;
+    const kk = Math.min(1, ecl.sepNew / SOLAR_D);
+    const sx = cx - ux * kk * 2 * Rs;      // Sun slides the other way
+    const sy = cy + uy * kk * 2 * Rs;      // north latitude → Sun sits lower
+
+    ctx.save();
+    ctx.globalAlpha = ecl.solarA;
+    sunDisk(ctx, sx, sy, Rs);
+    ctx.restore();
+
+    // the Moon is a silhouette on the observer's line of sight
+    ctx.save();
+    ctx.globalAlpha = ecl.solarA;
+    ctx.beginPath(); ctx.arc(cx, cy, Rs * 1.015, 0, TAU);
+    ctx.fillStyle = "#04060a"; ctx.fill();
+    ctx.strokeStyle = "rgba(255,226,170,.18)"; ctx.lineWidth = 1.2; ctx.stroke();
+    ctx.restore();
+    return;
+  }
+
+  /* ---- normal phase ---- */
   const glow = ctx.createRadialGradient(cx, cy, R * .85, cx, cy, R * 2.1);
   glow.addColorStop(0, "rgba(190,215,255,.16)");
   glow.addColorStop(1, "rgba(190,215,255,0)");
   ctx.fillStyle = glow; ctx.beginPath(); ctx.arc(cx, cy, R * 2.1, 0, TAU); ctx.fill();
 
   moonFace(ctx, cx, cy, R, e, true, "#0b0f16");
+
+  /* ---- lunar eclipse: Earth's shadow sweeps across the disk ---- */
+  if (ecl.lunar) {
+    // offset of the shadow axis from the Moon, in moon-radii
+    const ax = cx + (ecl.dxFull / MOON_D) * R;
+    const ay = cy - (ecl.beta / MOON_D) * R;
+
+    ctx.save();
+    ctx.beginPath(); ctx.arc(cx, cy, R, 0, TAU); ctx.clip();
+
+    const pr = RPENUM * R;
+    const pg = ctx.createRadialGradient(ax, ay, pr * .42, ax, ay, pr);
+    pg.addColorStop(0, "rgba(8,7,12,.58)");
+    pg.addColorStop(1, "rgba(8,7,12,0)");
+    ctx.fillStyle = pg;
+    ctx.fillRect(cx - R, cy - R, R * 2, R * 2);
+
+    const ur = RUMBRA * R;
+    const ug = ctx.createRadialGradient(ax, ay, ur * .18, ax, ay, ur);
+    ug.addColorStop(0,   "rgba(126,45,22,.97)");
+    ug.addColorStop(.62, "rgba(158,60,29,.97)");
+    ug.addColorStop(.93, "rgba(122,44,23,.90)");
+    ug.addColorStop(1,   "rgba(92,33,18,0)");
+    ctx.fillStyle = ug;
+    ctx.beginPath(); ctx.arc(ax, ay, ur, 0, TAU); ctx.fill();
+    ctx.restore();
+  }
 }
 
 /* ---------------- 8-phase jump strip ---------------- */
@@ -577,7 +664,7 @@ function drawStrip(e) {
 }
 
 /* ---------------- readout ---------------- */
-function paintText(e) {
+function paintText(e, ecl) {
   const deg = e * R2D;
   const k = (1 - Math.cos(e)) / 2;
   pname.textContent = PHASES[Math.floor(((deg + 22.5) % 360) / 45) % 8];
@@ -585,16 +672,25 @@ function paintText(e) {
   rage.textContent = state.day.toFixed(1) + " days";
   relong.textContent = Math.round(deg % 360) + "°";
   if (document.activeElement !== scrub) scrub.value = state.day.toFixed(2);
+
+  let msg = "";
+  if (ecl.solar) msg = "Solar eclipse — the Moon's disk crosses the Sun.";
+  else if (ecl.lunar) msg = ecl.total
+    ? "Total lunar eclipse — the Moon sits inside Earth's umbra and only deep red light reaches it."
+    : "Partial lunar eclipse — Earth's umbra is biting into the Moon's limb.";
+  if (ecap.hidden !== !msg) ecap.hidden = !msg;
+  if (msg && ecap.textContent !== msg) ecap.textContent = msg;
 }
 
 /* ---------------- frame loop ---------------- */
 function render() {
   const e = (state.day / SYNODIC) * TAU;
+  const ecl = eclipse(e);
   drawOrbit(e);
-  drawSide(e);
-  drawPhaseView(e);
+  drawSide(e, ecl);
+  drawPhaseView(e, ecl);
   drawStrip(e);
-  paintText(e);
+  paintText(e, ecl);
 }
 
 let last = performance.now();
@@ -648,7 +744,6 @@ O.el.addEventListener("pointermove", ev => {
 ["pointerup", "pointercancel"].forEach(t =>
   O.el.addEventListener(t, () => { dragging = false; O.el.style.cursor = "grab"; }));
 
-// phase strip
 S.el.addEventListener("pointermove", ev => {
   const i = Math.floor(pt(S.el, ev).x / (S.w / 8));
   const v = (i >= 0 && i < 8) ? i : -1;
@@ -663,14 +758,12 @@ S.el.addEventListener("pointerdown", ev => {
   dirty = true;
 });
 
-// node-line slider
 nodeEl.addEventListener("input", () => {
   state.node = +nodeEl.value * D2R;
   nodeVal.textContent = nodeEl.value + "°";
   dirty = true;
 });
 
-// controls
 playBtn.addEventListener("click", () => {
   state.playing = !state.playing;
   playBtn.textContent = state.playing ? "Pause" : "Play";
