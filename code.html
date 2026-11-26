@@ -1,0 +1,510 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Lunar Phases — Interactive Canvas Model</title>
+<style>
+  :root{
+    --line:rgba(126,164,224,.16); --ink:#dfe8f6; --muted:#8296b5;
+    --sun:#ffd479; --accent:#8ab4ff;
+  }
+  *{box-sizing:border-box}
+  body{
+    margin:0; padding:22px; min-height:100vh;
+    background:radial-gradient(1100px 700px at 15% -10%, #111a2c 0%, #080c14 55%, #04060a 100%);
+    color:var(--ink);
+    font:14px/1.5 ui-sans-serif,system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;
+    display:flex; justify-content:center;
+  }
+  .app{width:min(1180px,100%); display:grid; gap:14px; align-content:start}
+  header h1{margin:0 0 4px; font-size:clamp(18px,2.4vw,26px); letter-spacing:-.01em}
+  header p{margin:0; color:var(--muted); font-size:13px; max-width:72ch}
+  main{display:grid; grid-template-columns:minmax(0,1fr) 336px; gap:14px; align-items:start}
+  .card{background:linear-gradient(180deg,rgba(18,25,40,.9),rgba(9,13,21,.9));
+        border:1px solid var(--line); border-radius:18px}
+  .stage{position:relative; aspect-ratio:16/10; overflow:hidden}
+  .stage canvas{position:absolute; inset:0; width:100%; height:100%; display:block}
+  .tag,.hint{position:absolute; font-size:10.5px; letter-spacing:.08em; text-transform:uppercase;
+             color:#7d91b1; pointer-events:none}
+  .tag{left:14px; top:12px}
+  .hint{left:14px; bottom:11px; text-transform:none; letter-spacing:0; font-size:11.5px; color:#617599}
+  .side{display:grid; gap:12px; padding:14px}
+  .vlabel{font-size:10.5px; letter-spacing:.09em; text-transform:uppercase; color:#7d91b1}
+  .phaseBox{position:relative; aspect-ratio:1; border-radius:14px; overflow:hidden;
+            background:#06090f; border:1px solid rgba(126,164,224,.10)}
+  .phaseBox canvas{position:absolute; inset:0; width:100%; height:100%}
+  .pname{font-size:17px; font-weight:650; margin:2px 0 6px}
+  .row{display:flex; justify-content:space-between; gap:8px; font-size:12.5px; color:var(--muted);
+       padding:4px 0; border-top:1px solid rgba(126,164,224,.08)}
+  .row b{color:var(--ink); font-weight:600; font-variant-numeric:tabular-nums}
+  .controls{display:grid; gap:10px}
+  button{
+    appearance:none; cursor:pointer; color:#0a0f18; font:inherit; font-weight:650;
+    background:linear-gradient(180deg,#ffdf9a,#f5c25c); border:0; border-radius:10px;
+    padding:9px 12px; transition:filter .15s;
+  }
+  button:hover{filter:brightness(1.06)}
+  input[type=range]{width:100%; accent-color:#ffd479; cursor:pointer}
+  .speed{display:flex; align-items:center; gap:10px; font-size:11.5px; color:var(--muted)}
+  .speed input{flex:1}
+  .strip{display:block; width:100%; height:58px}
+  footer{color:#617599; font-size:11.5px; line-height:1.6}
+  @media (max-width:880px){
+    main{grid-template-columns:1fr}
+    .stage{aspect-ratio:4/3}
+  }
+</style>
+</head>
+<body>
+<div class="app">
+  <header>
+    <h1>Why the Moon has phases</h1>
+    <p>Half of the Moon is lit by the Sun at all times. What changes is <em>how much of that lit half faces Earth</em> — not Earth's shadow.</p>
+  </header>
+
+  <main>
+    <div class="stage card">
+      <canvas id="orbit" aria-label="Top-down model of the Sun, Earth and Moon"></canvas>
+      <div class="tag">Top-down view of the ecliptic</div>
+      <div class="hint">drag the Moon around its orbit</div>
+    </div>
+
+    <aside class="side card">
+      <div class="vlabel">What you see from Earth</div>
+      <div class="phaseBox"><canvas id="phase" aria-label="The Moon's phase as seen from Earth"></canvas></div>
+
+      <div>
+        <div class="pname" id="pname">New Moon</div>
+        <div class="row"><span>Illuminated</span><b id="rillum">0%</b></div>
+        <div class="row"><span>Moon age</span><b id="rage">0.0 days</b></div>
+        <div class="row"><span>Sun–Earth–Moon angle</span><b id="relong">0°</b></div>
+      </div>
+
+      <div class="controls">
+        <button id="play">Pause</button>
+        <input type="range" id="scrub" min="0" max="29.530588853" step="0.01" value="0"
+               aria-label="Day in the lunar cycle">
+        <label class="speed">Speed<input type="range" id="speed" min="0.4" max="8" step="0.1" value="2.2"></label>
+      </div>
+
+      <canvas id="strip" class="strip" aria-label="Jump to a phase"></canvas>
+    </aside>
+  </main>
+
+  <footer>
+    Not to scale: the Moon is ~30 Earth-diameters away and ¼ Earth's width. Its orbit is tilted ~5° to the
+    ecliptic, which is why we don't get an eclipse every month.
+  </footer>
+</div>
+
+<script>
+(() => {
+"use strict";
+
+/* ---------------- constants ---------------- */
+const TAU = Math.PI * 2, D2R = Math.PI / 180, R2D = 180 / Math.PI;
+const SYNODIC = 29.530588853;                        // mean synodic month (days)
+const PHASES = ["New Moon","Waxing Crescent","First Quarter","Waxing Gibbous",
+                "Full Moon","Waning Gibbous","Last Quarter","Waning Crescent"];
+
+// crater seeds in unit-disk coords: [x, y, radius]
+const CRATERS = [
+  [-.34,-.28,.15],[.06,-.44,.10],[.36,.02,.18],[-.16,.26,.12],[.24,.42,.085],
+  [-.46,.14,.095],[.02,-.06,.065],[-.06,-.56,.075],[.46,-.26,.07],[-.54,-.14,.055],
+  [.30,-.12,.05],[-.22,.54,.055],[.14,.14,.05],[-.38,.42,.05]
+];
+
+/* ---------------- state ---------------- */
+const state = {
+  day: 0,                                   // 0 .. SYNODIC
+  playing: !matchMedia("(prefers-reduced-motion: reduce)").matches,
+  speed: 2.2,                               // days per second
+  hover: -1
+};
+let dirty = true, layout = null, dragging = false;
+
+const $ = id => document.getElementById(id);
+const scrub = $("scrub"), playBtn = $("play"), speedEl = $("speed");
+const pname = $("pname"), rillum = $("rillum"), rage = $("rage"), relong = $("relong");
+
+/* ---------------- canvas plumbing ---------------- */
+function setup(el) {
+  const o = { el, ctx: el.getContext("2d"), w: 0, h: 0, stars: null };
+  new ResizeObserver(() => { measure(o); dirty = true; }).observe(el);
+  measure(o);
+  return o;
+}
+
+function measure(o) {
+  const b = o.el.getBoundingClientRect();
+  if (b.width < 2 || b.height < 2) return;
+  const dpr = Math.min(window.devicePixelRatio || 1, 2);
+  o.w = b.width; o.h = b.height;
+  o.el.width  = Math.round(b.width  * dpr);   // resets state…
+  o.el.height = Math.round(b.height * dpr);
+  o.ctx.setTransform(dpr, 0, 0, dpr, 0, 0);   // …so re-apply the transform
+  buildStars(o, dpr);
+}
+
+// starfield is rasterised once per resize, then blitted every frame
+function buildStars(o, dpr) {
+  const c = document.createElement("canvas");
+  c.width = Math.round(o.w * dpr); c.height = Math.round(o.h * dpr);
+  const g = c.getContext("2d");
+  g.setTransform(dpr, 0, 0, dpr, 0, 0);
+  const n = Math.min(150, Math.round(o.w * o.h / 6000));
+  for (let i = 0; i < n; i++) {
+    g.globalAlpha = 0.12 + Math.random() * 0.5;
+    g.fillStyle = "#cfe0ff";
+    g.beginPath();
+    g.arc(Math.random() * o.w, Math.random() * o.h, Math.random() * 1.1 + 0.2, 0, TAU);
+    g.fill();
+  }
+  o.stars = c;
+}
+
+const O = setup($("orbit"));
+const P = setup($("phase"));
+const S = setup($("strip"));
+
+/* ---------------- geometry helpers ---------------- */
+// Builds (on the context) the path of the sunlit part of the lunar disk.
+// e = elongation: 0 = new moon, PI = full moon. Crossing the path is left in
+// device space, so the temporary mirror transform is safely undone.
+function traceLit(ctx, cx, cy, R, e) {
+  const flip = Math.sin(e) < 0;                 // waning → mirror horizontally
+  if (flip) { ctx.save(); ctx.translate(cx * 2, 0); ctx.scale(-1, 1); }
+  const rx = Math.abs(Math.cos(e)) * R;         // terminator is an ellipse
+  ctx.beginPath();
+  ctx.arc(cx, cy, R, -Math.PI / 2, Math.PI / 2, false);          // lit limb
+  ctx.ellipse(cx, cy, rx, R, 0, Math.PI / 2, -Math.PI / 2,
+              Math.cos(e) > 0);                                  // terminator
+  ctx.closePath();
+  if (flip) ctx.restore();
+}
+
+function moonFace(ctx, cx, cy, R, e, detailed, dark) {
+  ctx.beginPath(); ctx.arc(cx, cy, R, 0, TAU);
+  ctx.fillStyle = dark || "#0c1119"; ctx.fill();
+
+  traceLit(ctx, cx, cy, R, e);
+  const g = ctx.createLinearGradient(cx - R * .8, cy - R * .8, cx + R * .9, cy + R * .9);
+  g.addColorStop(0, "#ffffff"); g.addColorStop(.45, "#e9eff7"); g.addColorStop(1, "#b9c6d6");
+  ctx.fillStyle = g; ctx.fill();
+
+  if (detailed && R > 26) {
+    ctx.save();
+    traceLit(ctx, cx, cy, R, e);
+    ctx.clip();                                  // craters only on the lit side
+    for (const [ux, uy, ur] of CRATERS) {
+      const x = cx + ux * R, y = cy + uy * R, r = ur * R;
+      const cg = ctx.createRadialGradient(x - r * .3, y - r * .3, r * .1, x, y, r);
+      cg.addColorStop(0, "rgba(118,136,158,.32)");
+      cg.addColorStop(.7, "rgba(118,136,158,.20)");
+      cg.addColorStop(1, "rgba(118,136,158,0)");
+      ctx.fillStyle = cg; ctx.beginPath(); ctx.arc(x, y, r, 0, TAU); ctx.fill();
+    }
+    ctx.restore();
+  }
+
+  ctx.beginPath(); ctx.arc(cx, cy, R, 0, TAU);
+  ctx.strokeStyle = "rgba(200,220,255,.20)";
+  ctx.lineWidth = Math.max(1, R * .02);
+  ctx.stroke();
+}
+
+// A hard-terminator sphere lit from `ang` (radians, screen space).
+function sphere(ctx, x, y, R, ang, dark, litNear, litFar) {
+  ctx.save(); ctx.translate(x, y);
+  ctx.beginPath(); ctx.arc(0, 0, R, 0, TAU); ctx.fillStyle = dark; ctx.fill();
+  ctx.save();
+  ctx.beginPath(); ctx.arc(0, 0, R, 0, TAU); ctx.clip();
+  ctx.rotate(ang);
+  const g = ctx.createLinearGradient(0, 0, R, 0);
+  g.addColorStop(0, litNear); g.addColorStop(1, litFar);
+  ctx.fillStyle = g;
+  ctx.fillRect(0, -R, R, R * 2);                 // the sun-facing hemisphere
+  ctx.restore(); ctx.restore();
+}
+
+function rr(ctx, x, y, w, h, r) {
+  ctx.beginPath();
+  ctx.moveTo(x + r, y);
+  ctx.arcTo(x + w, y, x + w, y + h, r);
+  ctx.arcTo(x + w, y + h, x, y + h, r);
+  ctx.arcTo(x, y + h, x, y, r);
+  ctx.arcTo(x, y, x + w, y, r);
+  ctx.closePath();
+}
+
+/* ---------------- orbit (top-down) view ---------------- */
+function drawOrbit(e) {
+  const { ctx, w, h, stars } = O;
+  if (w < 20) return;
+  ctx.clearRect(0, 0, w, h);
+
+  const bg = ctx.createRadialGradient(w * .22, h * .5, 0, w * .22, h * .5, Math.max(w, h) * .95);
+  bg.addColorStop(0, "#0a1120"); bg.addColorStop(1, "#05070d");
+  ctx.fillStyle = bg; ctx.fillRect(0, 0, w, h);
+  if (stars) ctx.drawImage(stars, 0, 0, w, h);
+
+  const m = Math.min(w, h);
+  const sunR = Math.max(22, m * .085), earthR = Math.max(11, m * .043),
+        moonR = Math.max(7, m * .028), cy = h * .5;
+  const sunX = sunR + w * .055, earthX = w * .65;
+  const r = Math.max(40, Math.min(w * .235, h * .34, earthX - sunX - sunR - 44));
+
+  const alpha = Math.PI + e;                       // moon's screen angle
+  const mx = earthX + Math.cos(alpha) * r;
+  const my = cy + Math.sin(alpha) * r;
+  layout = { earthX, cy, r, mx, my, moonR, sunX, sunY: cy, sunR };
+
+  // parallel sunlight
+  ctx.strokeStyle = "rgba(255,196,110,.065)"; ctx.lineWidth = 1;
+  for (let i = 0; i < 9; i++) {
+    const y = h * (i + .5) / 9;
+    ctx.beginPath(); ctx.moveTo(sunX + sunR * .9, y); ctx.lineTo(w, y); ctx.stroke();
+  }
+
+  // orbit
+  ctx.beginPath(); ctx.arc(earthX, cy, r, 0, TAU);
+  ctx.setLineDash([4, 7]); ctx.strokeStyle = "rgba(150,180,230,.22)"; ctx.stroke();
+  ctx.setLineDash([]);
+
+  // elongation arc
+  if (e > .02 && e < TAU - .02) {
+    ctx.beginPath(); ctx.arc(earthX, cy, r * .42, Math.PI, Math.PI + e, false);
+    ctx.strokeStyle = "rgba(255,212,121,.35)"; ctx.lineWidth = 1.5; ctx.stroke();
+    const mid = Math.PI + e / 2;
+    const fs = Math.max(10, Math.min(13, w * .015));
+    ctx.fillStyle = "rgba(255,212,121,.85)";
+    ctx.font = `600 ${fs}px ui-sans-serif, system-ui, sans-serif`;
+    ctx.textAlign = "center"; ctx.textBaseline = "middle";
+    ctx.fillText(`${Math.round(e * R2D)}°`,
+                 earthX + Math.cos(mid) * r * .58,
+                 cy + Math.sin(mid) * r * .58);
+  }
+
+  // earth → sun guide line
+  ctx.beginPath(); ctx.moveTo(earthX, cy); ctx.lineTo(sunX, cy);
+  ctx.setLineDash([2, 6]); ctx.strokeStyle = "rgba(255,212,121,.13)"; ctx.stroke();
+  ctx.setLineDash([]);
+
+  // the Sun
+  const halo = ctx.createRadialGradient(sunX, cy, sunR * .5, sunX, cy, sunR * 5);
+  halo.addColorStop(0, "rgba(255,205,120,.42)");
+  halo.addColorStop(.25, "rgba(255,175,80,.15)");
+  halo.addColorStop(1, "rgba(255,150,60,0)");
+  ctx.fillStyle = halo; ctx.beginPath(); ctx.arc(sunX, cy, sunR * 5, 0, TAU); ctx.fill();
+
+  const core = ctx.createRadialGradient(sunX - sunR * .3, cy - sunR * .3, sunR * .1, sunX, cy, sunR);
+  core.addColorStop(0, "#fffdf5"); core.addColorStop(.5, "#ffe08a"); core.addColorStop(1, "#ffb02e");
+  ctx.fillStyle = core; ctx.beginPath(); ctx.arc(sunX, cy, sunR, 0, TAU); ctx.fill();
+
+  // earth
+  const eHalo = ctx.createRadialGradient(earthX, cy, earthR * .8, earthX, cy, earthR * 1.5);
+  eHalo.addColorStop(0, "rgba(110,170,255,.32)");
+  eHalo.addColorStop(1, "rgba(110,170,255,0)");
+  ctx.fillStyle = eHalo; ctx.beginPath(); ctx.arc(earthX, cy, earthR * 1.5, 0, TAU); ctx.fill();
+
+  sphere(ctx, earthX, cy, earthR, Math.PI, "#0b1522", "#1b4d7d", "#5ba3e0");
+  // a bit of land on the day side
+  ctx.save();
+  ctx.translate(earthX, cy);
+  ctx.beginPath(); ctx.arc(0, 0, earthR, 0, TAU); ctx.clip();
+  ctx.rotate(Math.PI);
+  ctx.beginPath(); ctx.rect(0, -earthR, earthR, earthR * 2); ctx.clip();
+  ctx.fillStyle = "rgba(120,205,150,.30)";
+  [[.30,-.28,.34],[.55,.22,.30],[.20,.45,.22],[-.05,-.55,.24]].forEach(([bx, by, br]) => {
+    ctx.beginPath(); ctx.arc(bx * earthR, by * earthR, br * earthR, 0, TAU); ctx.fill();
+  });
+  ctx.restore();
+
+  // moon (true lit hemisphere facing the sun)
+  const toSun = Math.atan2(cy - my, sunX - mx);
+  sphere(ctx, mx, my, moonR, toSun, "#0d1119", "#8e9aab", "#eef3f9");
+
+  // labels
+  const fs = Math.max(10, Math.min(13, w * .015));
+  ctx.font = `600 ${fs}px ui-sans-serif, system-ui, sans-serif`;
+  ctx.textAlign = "center"; ctx.textBaseline = "middle";
+  ctx.fillStyle = "rgba(255,212,121,.9)";
+  ctx.fillText("Sun", sunX, cy + sunR + fs * 1.6);
+  ctx.fillStyle = "rgba(140,190,255,.9)";
+  ctx.fillText("Earth", earthX, cy + earthR + fs * 1.6);
+  ctx.fillStyle = "rgba(206,220,240,.9)";
+  ctx.fillText("Moon",
+    Math.min(Math.max(mx + Math.cos(alpha) * (moonR + 18), 34), w - 34),
+    Math.min(Math.max(my + Math.sin(alpha) * (moonR + 18), 16), h - 14));
+}
+
+/* ---------------- what you see from Earth ---------------- */
+function drawPhaseView(e) {
+  const { ctx, w, h, stars } = P;
+  if (w < 20) return;
+  ctx.clearRect(0, 0, w, h);
+
+  const bg = ctx.createRadialGradient(w / 2, h * .45, 0, w / 2, h * .45, Math.max(w, h) * .8);
+  bg.addColorStop(0, "#0b1220"); bg.addColorStop(1, "#06090f");
+  ctx.fillStyle = bg; ctx.fillRect(0, 0, w, h);
+  if (stars) ctx.drawImage(stars, 0, 0, w, h);
+
+  const cx = w / 2, cy = h * .46, R = Math.min(w, h) * .29;
+
+  const glow = ctx.createRadialGradient(cx, cy, R * .85, cx, cy, R * 2.1);
+  glow.addColorStop(0, "rgba(190,215,255,.16)");
+  glow.addColorStop(1, "rgba(190,215,255,0)");
+  ctx.fillStyle = glow; ctx.beginPath(); ctx.arc(cx, cy, R * 2.1, 0, TAU); ctx.fill();
+
+  moonFace(ctx, cx, cy, R, e, true, "#0b0f16");
+
+  // little sun on the lit side: the phase always points at it
+  const dir = Math.sin(e) >= 0 ? 1 : -1;
+  const sx = cx + dir * Math.min(w * .5 - 34, R * 1.5);
+  const g = ctx.createRadialGradient(sx, cy, 1, sx, cy, 24);
+  g.addColorStop(0, "rgba(255,214,130,.55)");
+  g.addColorStop(1, "rgba(255,190,90,0)");
+  ctx.fillStyle = g; ctx.beginPath(); ctx.arc(sx, cy, 24, 0, TAU); ctx.fill();
+  ctx.fillStyle = "#ffd479"; ctx.beginPath(); ctx.arc(sx, cy, 4.5, 0, TAU); ctx.fill();
+}
+
+/* ---------------- 8-phase jump strip ---------------- */
+function drawStrip(e) {
+  const { ctx, w, h } = S;
+  if (w < 20) return;
+  ctx.clearRect(0, 0, w, h);
+  const n = 8, cw = w / n;
+  const R = Math.min(cw * .30, h * .34);
+  const deg = (e * R2D % 360 + 360) % 360;
+  const active = Math.floor(((deg + 22.5) % 360) / 45) % 8;
+
+  for (let i = 0; i < 8; i++) {
+    if (i === active || i === state.hover) {
+      rr(ctx, i * cw + 2, 4, cw - 4, h - 8, 10);
+      ctx.fillStyle = i === active ? "rgba(255,212,121,.13)" : "rgba(140,180,240,.08)";
+      ctx.fill();
+      if (i === active) { ctx.strokeStyle = "rgba(255,212,121,.35)"; ctx.lineWidth = 1; ctx.stroke(); }
+    }
+    moonFace(ctx, i * cw + cw / 2, h / 2, R, i * 45 * D2R, false, "#0e141d");
+  }
+}
+
+/* ---------------- readout ---------------- */
+function paintText(e) {
+  const deg = e * R2D;
+  const k = (1 - Math.cos(e)) / 2;
+  pname.textContent = PHASES[Math.floor(((deg + 22.5) % 360) / 45) % 8];
+  rillum.textContent = Math.round(k * 100) + "%";
+  rage.textContent = state.day.toFixed(1) + " days";
+  relong.textContent = Math.round(deg % 360) + "°";
+  if (document.activeElement !== scrub) scrub.value = state.day.toFixed(2);
+}
+
+/* ---------------- frame loop ---------------- */
+function render() {
+  const e = (state.day / SYNODIC) * TAU;
+  drawOrbit(e);
+  drawPhaseView(e);
+  drawStrip(e);
+  paintText(e);
+}
+
+let last = performance.now();
+function tick(now) {
+  const dt = Math.min((now - last) / 1000, 0.05);
+  last = now;
+  if (state.playing) {
+    state.day = (state.day + dt * state.speed) % SYNODIC;
+    dirty = true;
+  }
+  if (dirty) { render(); dirty = false; }
+  requestAnimationFrame(tick);
+}
+
+/* ---------------- interaction ---------------- */
+function pt(el, ev) {
+  const b = el.getBoundingClientRect();
+  return { x: ev.clientX - b.left, y: ev.clientY - b.top };
+}
+
+function setFromPoint(p) {
+  if (!layout) return;
+  const a = Math.atan2(p.y - layout.cy, p.x - layout.earthX);
+  const deg = ((a - Math.PI) * R2D % 360 + 360) % 360;
+  state.day = (deg / 360) * SYNODIC;
+  state.playing = false; playBtn.textContent = "Play";
+  dirty = true;
+}
+
+function onMoon(p) {
+  if (!layout) return false;
+  const dMoon = Math.hypot(p.x - layout.mx, p.y - layout.my);
+  const dRing = Math.abs(Math.hypot(p.x - layout.earthX, p.y - layout.cy) - layout.r);
+  return dMoon < Math.max(40, layout.moonR * 4) || dRing < 46;
+}
+
+O.el.addEventListener("pointerdown", ev => {
+  const p = pt(O.el, ev);
+  if (!onMoon(p)) return;
+  dragging = true;
+  O.el.setPointerCapture(ev.pointerId);
+  O.el.style.cursor = "grabbing";
+  setFromPoint(p);
+  ev.preventDefault();
+});
+O.el.addEventListener("pointermove", ev => {
+  const p = pt(O.el, ev);
+  if (dragging) { setFromPoint(p); return; }
+  O.el.style.cursor = onMoon(p) ? "grab" : "default";
+});
+["pointerup", "pointercancel"].forEach(t =>
+  O.el.addEventListener(t, () => { dragging = false; O.el.style.cursor = "grab"; }));
+
+// phase strip
+S.el.addEventListener("pointermove", ev => {
+  const i = Math.floor(pt(S.el, ev).x / (S.w / 8));
+  const v = (i >= 0 && i < 8) ? i : -1;
+  if (v !== state.hover) { state.hover = v; dirty = true; }
+});
+S.el.addEventListener("pointerleave", () => { if (state.hover !== -1) { state.hover = -1; dirty = true; } });
+S.el.addEventListener("pointerdown", ev => {
+  const i = Math.floor(pt(S.el, ev).x / (S.w / 8));
+  if (i < 0 || i > 7) return;
+  state.day = (i * 45 / 360) * SYNODIC;
+  state.playing = false; playBtn.textContent = "Play";
+  dirty = true;
+});
+
+// controls
+playBtn.addEventListener("click", () => {
+  state.playing = !state.playing;
+  playBtn.textContent = state.playing ? "Pause" : "Play";
+  dirty = true;
+});
+scrub.addEventListener("input", () => {
+  state.day = +scrub.value;
+  state.playing = false; playBtn.textContent = "Play";
+  dirty = true;
+});
+speedEl.addEventListener("input", () => { state.speed = +speedEl.value; });
+
+addEventListener("keydown", ev => {
+  if (ev.code === "Space" && ev.target === document.body) {
+    ev.preventDefault(); playBtn.click();
+  } else if (ev.key === "ArrowRight" || ev.key === "ArrowLeft") {
+    const step = (ev.key === "ArrowRight" ? 1 : -1) * (ev.shiftKey ? 2 : 0.25);
+    state.day = ((state.day + step) % SYNODIC + SYNODIC) % SYNODIC;
+    state.playing = false; playBtn.textContent = "Play";
+    dirty = true; ev.preventDefault();
+  }
+});
+
+/* ---------------- go ---------------- */
+playBtn.textContent = state.playing ? "Pause" : "Play";
+O.el.style.cursor = "grab";
+requestAnimationFrame(tick);
+})();
+</script>
+</body>
+</html>
